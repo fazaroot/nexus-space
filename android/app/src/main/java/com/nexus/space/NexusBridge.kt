@@ -60,18 +60,21 @@ class NexusBridge(private val activity: FragmentActivity) {
             val um = ctx.getSystemService(Context.USER_SERVICE) as UserManager
             val dpm = ctx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
             val launcherApps = ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
-            val managedProfiles = try {
-                dpm.getPolicyManagedProfiles(Process.myUserHandle()).map { it.hashCode() }.toSet()
-            } catch (e: Throwable) { emptySet() }
+            // API publik tidak bisa memastikan profil lain adalah managed profile;
+            // isManagedProfile() hanya berlaku untuk user saat ini. Profil non-main
+            // dilaporkan sebagai profil dengan kandidat managed, bukan kepastian.
             val profiles = JSONArray()
             for (p in launcherApps.profiles) {
-                val isManaged = managedProfiles.contains(p.hashCode())
+                val isMain = p == Process.myUserHandle()
+                val isManaged: Boolean = isMain && try { um.isManagedProfile() } catch (e: Throwable) { false }
                 val quiet = try { um.isQuietModeEnabled(p) } catch (e: Throwable) { false }
                 profiles.put(JSONObject()
                     .put("user_id", p.hashCode())
                     .put("is_managed_profile", isManaged)
+                    .put("is_profile", !isMain)
+                    .put("managed_candidate", !isMain)
                     .put("is_quiet_mode", quiet)
-                    .put("is_main", p == Process.myUserHandle()))
+                    .put("is_main", isMain))
             }
             val provisioningAllowed = try {
                 dpm.isProvisioningAllowed(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE)
@@ -101,12 +104,14 @@ class NexusBridge(private val activity: FragmentActivity) {
 
     @JavascriptInterface
     fun seedDefaults(): String {
-        val dpm = ctx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        // Kandidat Work Profile = profil non-main pertama dari LauncherApps.
+        // API publik tidak bisa membedakan managed vs clone/private secara pasti;
+        // pemetaan ini kandidat dan harus diverifikasi user di diagnostik.
+        val launcherApps = ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
         var managedId = -1L
-        try {
-            val managed = dpm.getPolicyManagedProfiles(Process.myUserHandle())
-            if (managed.isNotEmpty()) managedId = managed[0].hashCode().toLong()
-        } catch (e: Throwable) { /* profil terkelola tidak terbaca */ }
+        for (p in launcherApps.profiles) {
+            if (p != Process.myUserHandle()) { managedId = p.hashCode().toLong(); break }
+        }
         return nativeOrError {
             NexusNative.nativeSeedDefaults(Process.myUserHandle().hashCode().toLong(), managedId)
         }
