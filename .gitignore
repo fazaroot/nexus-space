@@ -1,0 +1,15 @@
+node_modules/
+target/
+dist/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+local.properties
+*.so
+.gradle/
+build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/www/
+.DS_Store
