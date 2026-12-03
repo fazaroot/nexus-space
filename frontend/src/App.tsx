@@ -98,6 +98,10 @@ export default function App() {
   const [editName, setEditName] = useState('')
   const [confirmDeleteId, setConfirmDeleteId] = useState('')
   const [activityFilter, setActivityFilter] = useState('')
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerSpace, setPickerSpace] = useState('')
+  const [pickerSel, setPickerSel] = useState<string[]>([])
+  const [menuId, setMenuId] = useState('')
   const toastTimer = useRef<number | undefined>(undefined)
 
   const show = useCallback((m: string) => {
@@ -205,6 +209,60 @@ export default function App() {
     show(r.ok ? 'install-existing dimulai via Shizuku…' : (r.error ?? 'gagal'))
   }
 
+  const openPicker = () => {
+    setPickerSpace(activeSpace || spaces[0]?.id || '')
+    setPickerSel([])
+    setPickerOpen(true)
+    if (apps.length === 0) scan()
+  }
+
+  const togglePickerSel = (pkg: string) =>
+    setPickerSel(prev => prev.includes(pkg) ? prev.filter(p => p !== pkg) : [...prev, pkg])
+
+  const confirmPicker = () => {
+    const space = spaces.find(s => s.id === pickerSpace)
+    if (!space) { show('Pilih space tujuan dulu'); return }
+    if (space.profile_user_id === null) { show('Space tujuan belum diprovisioning — instance tidak bisa dibuat'); return }
+    if (pickerSel.length === 0) { show('Centang minimal satu aplikasi'); return }
+    let okCount = 0; let failCount = 0; let lastErr = ''
+    for (const pkg of pickerSel) {
+      const app = apps.find(a => a.package_name === pkg)
+      const r = call<Instance>(b => b.createInstance(JSON.stringify({
+        package_name: pkg, space_id: space.id, profile_user_id: space.profile_user_id,
+        profile_kind: space.profile_kind, display_name: app?.app_name ?? pkg,
+      })))
+      if (r.ok) okCount++; else { failCount++; lastErr = r.error ?? 'gagal' }
+    }
+    show(failCount === 0
+      ? `${okCount} instance ditambahkan ke ${space.name}`
+      : `${okCount} berhasil, ${failCount} gagal (${lastErr})`)
+    if (okCount > 0) { setPickerOpen(false); setActiveSpace(space.id); loadAll() }
+  }
+
+  const activeInstances = activeSpace ? instances.filter(i => i.space_id === activeSpace) : instances
+
+  const renderInstanceTile = (i: Instance) => {
+    const app = apps.find(a => a.package_name === i.package_name)
+    return (
+      <div className="tile-wrap" key={i.id}>
+        <button className="tile" onClick={() => { const r = call(b => b.launchApp(i.package_name, i.profile_user_id)); show(r.ok ? `Membuka ${i.display_name}…` : (r.error ?? 'gagal')) }}>
+          {app?.icon_base64
+            ? <img alt="" className="tile-icon" src={`data:image/png;base64,${app.icon_base64}`} />
+            : <span className="tile-icon fallback"><AppWindow size={26} /></span>}
+          <span className="tile-label">{i.display_name}</span>
+          <span className="tile-sub">user {i.profile_user_id}</span>
+        </button>
+        <button className="tile-menu-btn" aria-label={`Menu ${i.display_name}`} onClick={() => setMenuId(menuId === i.id ? '' : i.id)}><Menu size={15} /></button>
+        {menuId === i.id && <div className="tile-menu">
+          <button onClick={() => { setMenuId(''); const r = call(b => b.launchApp(i.package_name, i.profile_user_id)); show(r.ok ? 'Launch dimulai' : (r.error ?? 'gagal')) }}><Play size={14} /> Launch</button>
+          <button onClick={() => { setMenuId(''); pinShortcut(i) }}><LayoutGrid size={14} /> Buat Shortcut</button>
+          <button onClick={() => { setMenuId(''); installViaShizuku(i) }}><Zap size={14} /> Pasang via Shizuku</button>
+          <button className="danger-text" onClick={() => { setMenuId(''); report(call(b => b.deleteInstance(i.id))); loadAll() }}><Trash2 size={14} /> Hapus metadata</button>
+        </div>}
+      </div>
+    )
+  }
+
   const shizukuStateLabel = (s: ShizukuStatus | null): string => {
     if (!s) return 'belum dibaca'
     switch (s.state) {
@@ -239,7 +297,11 @@ export default function App() {
         <header className="topbar">
           <div className="topbar-brand"><LogoMark size={26} /><span className="topbar-title">NEXUS SPACE</span></div>
           <div className="topbar-chips">
-            <span className="chip accent">{activeSpaceObj ? activeSpaceObj.name : 'Space belum dipilih'}</span>
+            <select className="space-switch" aria-label="Ganti space aktif" value={activeSpace}
+              onChange={e => { const s = spaces.find(x => x.id === e.target.value); if (s) chooseActiveSpace(s) }}>
+              <option value="">Pilih space…</option>
+              {spaces.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
             <span className="chip">{profiles.length} profil nyata</span>
             <span className={`chip ${diag?.native_loaded ? 'ok' : 'warn'}`}>{diag?.native_loaded ? 'Core aktif' : 'Core belum terbaca'}</span>
           </div>
@@ -269,6 +331,26 @@ export default function App() {
                   <span>{diag?.provisioning_managed_profile_allowed ? 'Provisioning Work Profile diizinkan' : 'Provisioning Work Profile tidak tersedia/sudah ada'}</span>
                 </div>
               </section>
+
+              {spaces.length > 0 && <div className="space-pills" role="tablist" aria-label="Ganti space">
+                {spaces.map(s => (
+                  <button key={s.id} role="tab" aria-selected={s.id === activeSpace}
+                    className={`space-pill ${s.id === activeSpace ? 'active' : ''}`}
+                    style={s.id === activeSpace ? { borderColor: s.accent_color, color: s.accent_color } : undefined}
+                    onClick={() => chooseActiveSpace(s)}>
+                    <SpaceIcon icon={s.icon} size={15} /> {s.name}
+                  </button>))}
+              </div>}
+
+              <button className="add-app-btn" onClick={openPicker}>
+                <span className="add-app-plus"><Plus size={26} /></span>
+                <span><strong>Tambah Aplikasi</strong><small>Pilih aplikasi untuk space {activeSpaceObj?.name ?? 'tujuan'}</small></span>
+              </button>
+
+              <h2 className="section-title">Aplikasi di {activeSpaceObj?.name ?? 'semua space'}</h2>
+              {activeInstances.length === 0
+                ? <div className="card empty"><p className="muted">Belum ada instance di space ini. Tekan “Tambah Aplikasi” untuk memilih dari hasil scan.</p></div>
+                : <div className="app-grid">{activeInstances.map(renderInstanceTile)}</div>}
 
               <div className="stats">
                 <div className="stat"><span className="stat-num">{spaces.length}</span><span className="stat-label">Spaces</span></div>
@@ -401,20 +483,14 @@ export default function App() {
                 </div>
                 <p className="dim">Instance di space yang berbagi profil memakai sesi yang sama dengan profil itu. Bila aplikasi belum terpasang di profil tujuan, gunakan “Pasang via Shizuku” (perlu Shizuku READY) atau pasang lewat Play Store profil tersebut.</p>
               </div>
+              <button className="add-app-btn" onClick={openPicker}>
+                <span className="add-app-plus"><Plus size={26} /></span>
+                <span><strong>Tambah Aplikasi</strong><small>Buka pemilih aplikasi untuk space tujuan</small></span>
+              </button>
               {instances.length === 0
                 ? <div className="card empty"><p className="muted">Belum ada instance.</p></div>
-                : <div className="grid">{instances.map(i => (
-                  <div className="card" key={i.id}>
-                    <strong className="space-name">{i.display_name}</strong>
-                    <p className="dim mono">{i.package_name}</p>
-                    <p><span className="badge">profil {i.profile_kind} · user {i.profile_user_id}</span> <span className="badge ok">{i.status}</span></p>
-                    <div className="row wrap">
-                      <button className="btn small" onClick={() => { const r = call(b => b.launchApp(i.package_name, i.profile_user_id)); show(r.ok ? 'Launch lintas profil dimulai' : (r.error ?? 'gagal')) }}><Play size={14} /> Launch</button>
-                      <button className="btn ghost small" onClick={() => pinShortcut(i)}><LayoutGrid size={14} /> Buat Shortcut</button>
-                      <button className="btn ghost small" onClick={() => installViaShizuku(i)}><Zap size={14} /> Pasang via Shizuku</button>
-                      <button className="btn danger small" onClick={() => { report(call(b => b.deleteInstance(i.id))); loadAll() }}>Hapus metadata</button>
-                    </div>
-                  </div>))}</div>}
+                : <div className="app-grid">{instances.map(renderInstanceTile)}</div>}
+              <p className="dim">Ketuk ikon untuk launch di profilnya. Menu di pojok ikon: launch, buat shortcut, pasang via Shizuku, hapus metadata.</p>
             </>}
 
             {page === 'storage' && <>
@@ -520,6 +596,35 @@ export default function App() {
           {PAGES.filter(p => p.group === 'lainnya').map(p => (
             <button key={p.id} className={`sheet-item ${page === p.id ? 'active' : ''}`} onClick={() => go(p.id)}>{p.icon}<span>{p.label}</span><ChevronRight size={16} /></button>
           ))}
+        </div>
+      </div>}
+
+      {pickerOpen && <div className="sheet-backdrop" onClick={() => setPickerOpen(false)}>
+        <div className="picker" onClick={e => e.stopPropagation()}>
+          <div className="row between"><strong>Tambah Aplikasi</strong>
+            <button className="icon-btn" aria-label="Tutup pemilih" onClick={() => setPickerOpen(false)}><X size={18} /></button></div>
+          <p className="dim">Centang aplikasi hasil scan, pilih space tujuan, lalu tambahkan. Instance dibuat per profil nyata space tujuan.</p>
+          <select value={pickerSpace} onChange={e => setPickerSpace(e.target.value)} aria-label="Space tujuan">
+            <option value="">— space tujuan —</option>
+            {spaces.map(s => <option key={s.id} value={s.id}>{s.name} ({s.profile_user_id === null ? 'belum diprovisioning' : `user ${s.profile_user_id}`})</option>)}
+          </select>
+          {scanning
+            ? <div className="app-grid picker-grid">{[1, 2, 3, 4, 5, 6].map(n => <div className="tile skeleton-tile" key={n}><div className="sk-line w60" /><div className="sk-line w90" /></div>)}</div>
+            : apps.length === 0
+              ? <div className="card empty"><p className="muted">Belum ada hasil scan.</p><button className="btn" onClick={scan}>Scan aplikasi</button></div>
+              : <div className="app-grid picker-grid">{apps.map(a => {
+                  const sel = pickerSel.includes(a.package_name)
+                  return <button key={a.package_name} className={`tile picker-tile ${sel ? 'sel' : ''}`} onClick={() => togglePickerSel(a.package_name)}>
+                    {a.icon_base64
+                      ? <img alt="" className="tile-icon" src={`data:image/png;base64,${a.icon_base64}`} />
+                      : <span className="tile-icon fallback"><AppWindow size={26} /></span>}
+                    <span className="tile-label">{a.app_name}</span>
+                    <span className={`check ${sel ? 'on' : ''}`}>{sel ? '✓' : ''}</span>
+                  </button> })}</div>}
+          <div className="picker-foot">
+            <span className="dim">{pickerSel.length} dipilih</span>
+            <button className="btn" onClick={confirmPicker}>Tambahkan{pickerSel.length ? ` (${pickerSel.length})` : ''}</button>
+          </div>
         </div>
       </div>}
 
