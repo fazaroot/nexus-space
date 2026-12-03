@@ -7,7 +7,10 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
 import android.graphics.Bitmap
+import android.graphics.drawable.Icon
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
@@ -33,6 +36,14 @@ class NexusBridge(private val activity: FragmentActivity) {
     private var nativeInitResult: String = ""
 
     init {
+        try {
+            rikka.shizuku.Shizuku.addRequestPermissionResultListener { _, grantResult ->
+                val granted = grantResult == PackageManager.PERMISSION_GRANTED
+                (activity as? MainActivity)?.evaluateJs(
+                    "window.onNexusShizukuPermission && window.onNexusShizukuPermission($granted)"
+                )
+            }
+        } catch (e: Throwable) { /* Shizuku tidak tersedia; status gate tetap jujur */ }
         nativeInitResult = try {
             if (!NexusNative.loaded) errJson(NexusNative.loadError ?: "native lib gagal dimuat")
             else {
@@ -68,11 +79,28 @@ class NexusBridge(private val activity: FragmentActivity) {
                 val isMain = p == Process.myUserHandle()
                 val isManaged: Boolean = isMain && try { um.isManagedProfile() } catch (e: Throwable) { false }
                 val quiet = try { um.isQuietModeEnabled(p) } catch (e: Throwable) { false }
+                // Klasifikasi jujur dari API publik: profil saat ini bisa dipastikan
+                // Main (atau managed bila Nexus berjalan di dalamnya). Profil lain
+                // hanya bisa disebut kandidat managed/private/clone — API publik
+                // tidak memberi jenis pastinya untuk profil lain.
+                val classification = when {
+                    isMain && isManaged -> "MANAGED_CURRENT"
+                    isMain -> "MAIN"
+                    else -> "KANDIDAT_MANAGED_PRIVATE_CLONE"
+                }
+                val classificationLabel = when (classification) {
+                    "MAIN" -> "Profil utama (Main)"
+                    "MANAGED_CURRENT" -> "Managed profile (Nexus berjalan di profil ini)"
+                    else -> "Profil tambahan — kandidat Work/Private/Clone (jenis pasti tidak bisa dipastikan API publik)"
+                }
                 profiles.put(JSONObject()
                     .put("user_id", p.hashCode())
                     .put("is_managed_profile", isManaged)
                     .put("is_profile", !isMain)
                     .put("managed_candidate", !isMain)
+                    .put("classification", classification)
+                    .put("classification_label", classificationLabel)
+                    .put("classification_certain", isMain)
                     .put("is_quiet_mode", quiet)
                     .put("is_main", isMain))
             }
@@ -96,6 +124,7 @@ class NexusBridge(private val activity: FragmentActivity) {
                 .put("biometric", JSONObject()
                     .put("can_authenticate_code", bioCode)
                     .put("available", bioCode == BiometricManager.BIOMETRIC_SUCCESS))
+                .put("shizuku", shizukuStatusJson())
             okJson(data)
         } catch (e: Throwable) {
             errJson("diagnostik gagal: ${e.message}")
@@ -250,6 +279,187 @@ class NexusBridge(private val activity: FragmentActivity) {
             okJson(JSONObject().put("prompt_started", true))
         } catch (e: Throwable) {
             errJson("biometric gagal: ${e.message}")
+        }
+    }
+
+    // ---- Shizuku: gate status + UserService untuk install-existing ----
+    // State: NOT_INSTALLED / NOT_RUNNING / NO_PERMISSION / READY.
+    // Install hanya jalan saat READY, lewat UserService resmi Shizuku dengan
+    // argv tetap (pm install-existing) — bukan string shell bebas dari UI.
+    private fun shizukuState(): String {
+        val running = try { rikka.shizuku.Shizuku.pingBinder() } catch (e: Throwable) { false }
+        if (running) {
+            val granted = try {
+                !rikka.shizuku.Shizuku.isPreV11() &&
+                    rikka.shizuku.Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+            } catch (e: Throwable) { false }
+            return if (granted) "READY" else "NO_PERMISSION"
+        }
+        val installed = try { ctx.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0); true } catch (e: Throwable) { false }
+        return if (installed) "NOT_RUNNING" else "NOT_INSTALLED"
+    }
+
+    private fun shizukuStatusJson(): JSONObject {
+        val pkg = "moe.shizuku.privileged.api"
+        val pm = ctx.packageManager
+        val info = try { pm.getPackageInfo(pkg, 0) } catch (e: Throwable) { null }
+        val launchable = try { pm.getLaunchIntentForPackage(pkg) != null } catch (e: Throwable) { false }
+        val state = shizukuState()
+        return JSONObject()
+            .put("installed", info != null)
+            .put("package_name", pkg)
+            .put("version_name", info?.versionName ?: JSONObject.NULL)
+            .put("launchable", launchable)
+            .put("state", state)
+            .put("ready", state == "READY")
+            .put("note", "Install-existing via Shizuku hanya aktif saat state READY (Shizuku berjalan + izin diberikan user).")
+    }
+
+    @JavascriptInterface
+    fun requestShizukuPermission(): String {
+        return try {
+            when (shizukuState()) {
+                "READY" -> okJson(JSONObject().put("state", "READY"))
+                "NO_PERMISSION" -> {
+                    rikka.shizuku.Shizuku.requestPermission(4711)
+                    okJson(JSONObject().put("requested", true)
+                        .put("note", "Dialog izin Shizuku diminta; hasil datang lewat callback"))
+                }
+                "NOT_RUNNING" -> errJson("Shizuku terpasang tapi belum berjalan — aktifkan Shizuku dulu (mis. lewat Wireless debugging di aplikasi Shizuku)")
+                else -> errJson("Shizuku tidak terpasang di perangkat ini")
+            }
+        } catch (e: Throwable) {
+            errJson("minta izin Shizuku gagal: ${e.message}")
+        }
+    }
+
+    @JavascriptInterface
+    fun installExistingViaShizuku(pkg: String, userId: Int): String {
+        return try {
+            if (!pkg.matches(Regex("[A-Za-z0-9._]+"))) return errJson("nama package tidak valid")
+            val state = shizukuState()
+            if (state != "READY") return errJson("Shizuku belum siap (state: $state). Install-existing hanya jalan saat READY.")
+            val launcherApps = ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+            if (launcherApps.profiles.none { it.hashCode() == userId }) {
+                return errJson("profil user $userId tidak ditemukan di LauncherApps")
+            }
+            Thread {
+                val result = runShizukuInstallExisting(pkg, userId)
+                (activity as? MainActivity)?.evaluateJs(
+                    "window.onNexusShizukuInstallResult && window.onNexusShizukuInstallResult(${result.first}, ${JSONObject.quote(result.second)})"
+                )
+            }.start()
+            okJson(JSONObject().put("started", true)
+                .put("note", "install-existing dimulai lewat UserService Shizuku; hasil akhir datang lewat callback"))
+        } catch (e: Throwable) {
+            errJson("install-existing gagal dimulai: ${e.message}")
+        }
+    }
+
+    private fun runShizukuInstallExisting(pkg: String, userId: Int): Pair<Boolean, String> {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var service: IShizukuShellService? = null
+        var bindError: String? = null
+        val connection = object : android.content.ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: android.os.IBinder?) {
+                service = IShizukuShellService.Stub.asInterface(binder)
+                latch.countDown()
+            }
+            override fun onServiceDisconnected(name: ComponentName?) {
+                service = null
+            }
+        }
+        return try {
+            val args = rikka.shizuku.Shizuku.UserServiceArgs(
+                ComponentName(ctx, ShizukuShellService::class.java)
+            ).daemon(false).processNameSuffix("nexus_shizuku").debuggable(false).version(1)
+            rikka.shizuku.Shizuku.bindUserService(args, connection)
+            if (!latch.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                return false to "UserService Shizuku tidak terhubung dalam 10 detik"
+            }
+            val svc = service ?: return false to (bindError ?: "UserService Shizuku kosong")
+            val raw = svc.exec(arrayOf("pm", "install-existing", "--user", userId.toString(), pkg))
+            try { rikka.shizuku.Shizuku.unbindUserService(args, connection, true) } catch (e: Throwable) { /* abaikan */ }
+            val exit = raw.substringBefore("\n").toIntOrNull() ?: -1
+            val out = raw.substringAfter("\n", "").trim()
+            if (exit == 0 && out.contains("installed", ignoreCase = true)) {
+                true to "install-existing berhasil: $out"
+            } else {
+                false to "pm install-existing exit=$exit: ${out.ifEmpty { "tanpa output" }}"
+            }
+        } catch (e: Throwable) {
+            false to "install-existing gagal: ${e.message}"
+        }
+    }
+
+    @JavascriptInterface
+    fun getShizukuStatus(): String = try { okJson(shizukuStatusJson()) } catch (e: Throwable) {
+        errJson("status Shizuku gagal dibaca: ${e.message}")
+    }
+
+    @JavascriptInterface
+    fun openShizuku(): String {
+        return try {
+            val intent = ctx.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                ?: return errJson("Shizuku tidak terpasang atau tidak punya launcher activity di perangkat ini")
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+            okJson(JSONObject().put("opened", true))
+        } catch (e: Throwable) {
+            errJson("membuka Shizuku gagal: ${e.message}")
+        }
+    }
+
+    // ---- Shortcut home screen (pin shortcut ke profil tujuan) ----
+    @JavascriptInterface
+    fun requestPinShortcut(pkg: String, userId: Int, label: String): String {
+        return try {
+            val launcherApps = ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+            val target: UserHandle = launcherApps.profiles.firstOrNull { it.hashCode() == userId }
+                ?: return errJson("profil user $userId tidak ditemukan di LauncherApps")
+            val activities = launcherApps.getActivityList(pkg, target)
+            if (activities.isEmpty()) return errJson("aplikasi $pkg tidak punya launcher activity di profil $userId (mungkin belum terpasang/aktif di profil itu)")
+            val sm = ctx.getSystemService(Context.SHORTCUT_SERVICE) as ShortcutManager
+            if (!sm.isRequestPinShortcutSupported) {
+                return errJson("launcher perangkat ini tidak mendukung pin shortcut")
+            }
+            val cleanLabel = label.trim().ifEmpty { pkg }
+            val intent = Intent(ctx, ShortcutLaunchActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                putExtra(ShortcutLaunchActivity.EXTRA_PACKAGE, pkg)
+                putExtra(ShortcutLaunchActivity.EXTRA_USER_ID, userId)
+                putExtra(ShortcutLaunchActivity.EXTRA_LABEL, cleanLabel)
+            }
+            val icon = shortcutIcon(pkg)
+            val info = ShortcutInfo.Builder(ctx, "nexus-$userId-$pkg")
+                .setShortLabel(cleanLabel)
+                .setLongLabel("$cleanLabel (profil $userId)")
+                .setIcon(icon)
+                .setIntent(intent)
+                .build()
+            val accepted = sm.requestPinShortcut(info, null)
+            if (!accepted) return errJson("launcher menolak permintaan pin shortcut")
+            okJson(JSONObject().put("requested", true).put("package_name", pkg).put("user_id", userId)
+                .put("note", "Permintaan dikirim ke launcher; shortcut muncul bila launcher menyetujui/menampilkannya"))
+        } catch (e: Throwable) {
+            errJson("pin shortcut gagal: ${e.message}")
+        }
+    }
+
+    private fun shortcutIcon(pkg: String): Icon {
+        return try {
+            val pm = ctx.packageManager
+            val ai = pm.getApplicationInfo(pkg, 0)
+            val d: Drawable = pm.getApplicationIcon(ai)
+            val bmp: Bitmap = if (d is BitmapDrawable && d.bitmap != null) {
+                Bitmap.createScaledBitmap(d.bitmap, 192, 192, true)
+            } else {
+                val b = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b); d.setBounds(0, 0, 192, 192); d.draw(c); b
+            }
+            Icon.createWithBitmap(bmp)
+        } catch (e: Throwable) {
+            Icon.createWithResource(ctx, R.drawable.ic_nexus_logo)
         }
     }
 

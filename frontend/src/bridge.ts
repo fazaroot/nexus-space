@@ -25,8 +25,13 @@ export interface NexusBridge {
   importBackup(json: string): string
   setPreference(key: string, value: string): string
   getPreference(key: string): string
+  requestPinShortcut(pkg: string, userId: number, label: string): string
+  getShizukuStatus(): string
+  openShizuku(): string
+  requestShizukuPermission(): string
+  installExistingViaShizuku(pkg: string, userId: number): string
 }
-declare global { interface Window { NexusBridge?: NexusBridge; onNexusBiometricResult?: (ok: boolean, msg: string) => void } }
+declare global { interface Window { NexusBridge?: NexusBridge; onNexusBiometricResult?: (ok: boolean, msg: string) => void; onNexusShizukuPermission?: (granted: boolean) => void; onNexusShizukuInstallResult?: (ok: boolean, msg: string) => void } }
 export const hasBridge = (): boolean => typeof window !== 'undefined' && !!window.NexusBridge
 export function call<T = unknown>(fn: (b: NexusBridge) => string): BridgeResult<T> {
   if (!window.NexusBridge) return { ok: false, error: 'Bridge Android tidak tersedia (preview browser). Pasang APK Nexus Space di perangkat Android untuk data nyata.' }

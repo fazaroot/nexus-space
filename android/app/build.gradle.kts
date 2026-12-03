@@ -11,8 +11,8 @@ android {
         applicationId = "com.nexus.space"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.1.1-blank-fix"
+        versionCode = 3
+        versionName = "0.2.0-ui-telecore"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
@@ -24,6 +24,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    buildFeatures { aidl = true }
 }
 
 dependencies {
@@ -31,4 +32,6 @@ dependencies {
     implementation("androidx.fragment:fragment-ktx:1.8.3")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.webkit:webkit:1.11.0")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 }
