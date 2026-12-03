@@ -122,7 +122,10 @@ export default function App() {
   return (
     <div className="app">
       <aside className="side">
-        <div className="logo">NEXUS SPACE</div>
+        <div className="logo" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <svg width="28" height="28" viewBox="0 0 108 108" aria-hidden="true"><circle cx="54" cy="54" r="44" fill="none" stroke="#36B6FF" strokeWidth="6" /><path d="M14 76 C30 96 78 96 94 32" fill="none" stroke="#168BFF" strokeWidth="5" strokeLinecap="round" /><path d="M40 76 L40 32 L48 32 L60 54 L60 32 L68 32 L68 76 L60 76 L48 54 L48 76 Z" fill="#65D5FF" /><circle cx="94" cy="32" r="5.5" fill="#F3F7FF" /></svg>
+          <span>NEXUS SPACE</span>
+        </div>
         <div className="sub">Multi Space jujur — isolasi Android nyata</div>
         <nav className="nav">{PAGES.map(p => (
           <button key={p.id} className={page === p.id ? 'active' : ''} onClick={() => setPage(p.id)}>{p.icon}{p.label}</button>

@@ -1,0 +1,27 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- orbit ring -->
+    <path
+        android:pathData="M54,24 a30,30 0 1,0 0.001,0"
+        android:strokeWidth="4"
+        android:strokeColor="#36B6FF"
+        android:fillColor="#00000000" />
+    <!-- tilted orbit -->
+    <path
+        android:pathData="M22,68 C36,84 72,84 86,40"
+        android:strokeWidth="3.5"
+        android:strokeColor="#168BFF"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- letter N -->
+    <path
+        android:pathData="M42,72 L42,36 L49,36 L59,54 L59,36 L66,36 L66,72 L59,72 L49,54 L49,72 Z"
+        android:fillColor="#65D5FF" />
+    <!-- orbit satellite -->
+    <path
+        android:pathData="M86,40 a4.5,4.5 0 1,0 0.001,0"
+        android:fillColor="#F3F7FF" />
+</vector>
