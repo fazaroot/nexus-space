@@ -60,9 +60,12 @@ class NexusBridge(private val activity: FragmentActivity) {
             val um = ctx.getSystemService(Context.USER_SERVICE) as UserManager
             val dpm = ctx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
             val launcherApps = ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+            val managedProfiles = try {
+                dpm.getPolicyManagedProfiles(Process.myUserHandle()).map { it.hashCode() }.toSet()
+            } catch (e: Throwable) { emptySet() }
             val profiles = JSONArray()
             for (p in launcherApps.profiles) {
-                val isManaged = try { um.isManagedProfile(p.hashCode()) } catch (e: Throwable) { false }
+                val isManaged = managedProfiles.contains(p.hashCode())
                 val quiet = try { um.isQuietModeEnabled(p) } catch (e: Throwable) { false }
                 profiles.put(JSONObject()
                     .put("user_id", p.hashCode())
@@ -98,12 +101,12 @@ class NexusBridge(private val activity: FragmentActivity) {
 
     @JavascriptInterface
     fun seedDefaults(): String {
-        val um = ctx.getSystemService(Context.USER_SERVICE) as UserManager
-        val launcherApps = ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+        val dpm = ctx.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         var managedId = -1L
-        for (p in launcherApps.profiles) {
-            try { if (um.isManagedProfile(p.hashCode())) managedId = p.hashCode().toLong() } catch (e: Throwable) { /* abaikan profil tak terbaca */ }
-        }
+        try {
+            val managed = dpm.getPolicyManagedProfiles(Process.myUserHandle())
+            if (managed.isNotEmpty()) managedId = managed[0].hashCode().toLong()
+        } catch (e: Throwable) { /* profil terkelola tidak terbaca */ }
         return nativeOrError {
             NexusNative.nativeSeedDefaults(Process.myUserHandle().hashCode().toLong(), managedId)
         }
@@ -223,13 +226,13 @@ class NexusBridge(private val activity: FragmentActivity) {
                 val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(ctx),
                     object : BiometricPrompt.AuthenticationCallback() {
                         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                            activity.evaluateJs("window.onNexusBiometricResult && window.onNexusBiometricResult(true, 'ok')")
+                            (activity as? MainActivity)?.evaluateJs("window.onNexusBiometricResult && window.onNexusBiometricResult(true, 'ok')")
                         }
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                            activity.evaluateJs("window.onNexusBiometricResult && window.onNexusBiometricResult(false, ${JSONObject.quote(errString.toString())})")
+                            (activity as? MainActivity)?.evaluateJs("window.onNexusBiometricResult && window.onNexusBiometricResult(false, ${JSONObject.quote(errString.toString())})")
                         }
                         override fun onAuthenticationFailed() {
-                            activity.evaluateJs("window.onNexusBiometricResult && window.onNexusBiometricResult(false, 'tidak dikenali')")
+                            (activity as? MainActivity)?.evaluateJs("window.onNexusBiometricResult && window.onNexusBiometricResult(false, 'tidak dikenali')")
                         }
                     })
                 val info = BiometricPrompt.PromptInfo.Builder()
